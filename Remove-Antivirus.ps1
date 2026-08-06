@@ -1229,6 +1229,7 @@ if ($Delete -and $failed -gt 0) {
 }
 
 Write-Output ("ExitCode: {0}" -f $script:AvCleanupExitCode)
-return $script:AvCleanupExitCode
+# Bare return (no pipeline object) keeps SC Backstage / #!ps hosts open and avoids a trailing "0".
+return
 
 #endregion Main
