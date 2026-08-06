@@ -2,8 +2,13 @@
 
 PowerShell utility for detecting and removing legacy antivirus agents from Windows endpoints in an
 MSP environment. Starts with **Cylance** (PROTECT / OPTICS) and **Webroot SecureAnywhere** (also
-branded OpenText Core Endpoint Protection). Designed to run from the **ConnectWise Control
-(ScreenConnect) command console** by pulling the script directly from GitHub.
+branded OpenText Core Endpoint Protection).
+
+Works from:
+
+1. **Local / elevated PowerShell**
+2. **ScreenConnect command console** (`#!ps`)
+3. **ScreenConnect Backstage** PowerShell running as **NT AUTHORITY\SYSTEM**
 
 ## What it does
 
@@ -14,6 +19,14 @@ For each selected vendor:
 3. **Sweep residuals** — stop processes, delete services, remove drivers/files/folders, and clean registry
 
 **Dry-run by default** — reports findings without changing anything until `-Delete` is used.
+
+Runtime notes for MSP hosts:
+
+- No prompts, no UI, TLS 1.2 enabled inside the script
+- Treats **SYSTEM** as elevated (Backstage)
+- Scans **HKU** user Run keys (not only HKCU), so SYSTEM sessions still clean per-user startup entries
+- Uses `return` instead of `exit` so Backstage / `#!ps` shells are not closed
+- Prints `ExitCode: 0` or `ExitCode: 2` at the end for RMM parsing
 
 ### Cylance
 
@@ -32,21 +45,48 @@ For each selected vendor:
 ## Requirements
 
 - **Windows endpoints only** (PowerShell 5.1+)
-- Must run **elevated (as Administrator)** for `-Delete`
-- Outbound HTTPS to `raw.githubusercontent.com` when using the ScreenConnect one-liner
-- Prefer deactivating/removing the device in the vendor console first when possible; this script is for endpoint cleanup and migrations when console uninstall is unavailable or incomplete
+- Must run **elevated** for `-Delete` (Administrator shell, elevated SC session, or Backstage as SYSTEM)
+- Outbound HTTPS to `raw.githubusercontent.com` when downloading from GitHub
+- Prefer deactivating/removing the device in the vendor console first when possible
 
-## ScreenConnect command console (Windows)
+Replace `monobrau/windows-av-cleanup` if you fork. Cache-buster `?v=1.1.0` avoids stale GitHub CDN copies.
 
-The SC command tab runs in `cmd` by default with a 10-second timeout. Use hashbang modifiers so
-PowerShell runs with enough time and output space.
+---
 
-Replace `monobrau/windows-av-cleanup` if you fork or rename the repository.
+## 1) Local PowerShell
 
-Use `ScriptBlock` invocation so parameters bind correctly. Add a cache-buster query string so endpoints
-do not run a stale cached copy from GitHub CDN.
+```powershell
+cd c:\git\windows-av-cleanup
 
-### Dry-run both vendors (recommended first)
+# Dry-run
+.\Remove-Antivirus.ps1
+
+# Remove both (must be elevated)
+.\Remove-Antivirus.ps1 -Delete -Force
+
+# One vendor
+.\Remove-Antivirus.ps1 -Delete -Vendor Cylance -CylancePassword 'password'
+.\Remove-Antivirus.ps1 -Delete -Vendor Webroot -Force
+```
+
+Or download-and-run without cloning:
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+$url = 'https://raw.githubusercontent.com/monobrau/windows-av-cleanup/main/Remove-Antivirus.ps1?v=1.1.0'
+$script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
+& ([ScriptBlock]::Create($script)) -Delete -Force
+```
+
+---
+
+## 2) ScreenConnect command console (`#!ps`)
+
+The SC command tab runs in `cmd` by default with a short timeout. Use hashbang modifiers.
+Use `ScriptBlock` invocation so `-Delete` binds correctly.
+
+### Dry-run
 
 ```powershell
 #!ps
@@ -54,12 +94,12 @@ do not run a stale cached copy from GitHub CDN.
 #maxlength=200000
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repo = 'monobrau/windows-av-cleanup'
-$url = "https://raw.githubusercontent.com/$repo/main/Remove-Antivirus.ps1?v=1.0.0"
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-Antivirus.ps1?v=1.1.0"
 $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 & ([ScriptBlock]::Create($script))
 ```
 
-### Remove both (Cylance + Webroot)
+### Remove both
 
 ```powershell
 #!ps
@@ -67,7 +107,7 @@ $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 #maxlength=200000
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repo = 'monobrau/windows-av-cleanup'
-$url = "https://raw.githubusercontent.com/$repo/main/Remove-Antivirus.ps1?v=1.0.0"
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-Antivirus.ps1?v=1.1.0"
 $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 & ([ScriptBlock]::Create($script)) -Delete -Force
 ```
@@ -80,7 +120,7 @@ $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 #maxlength=200000
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repo = 'monobrau/windows-av-cleanup'
-$url = "https://raw.githubusercontent.com/$repo/main/Remove-Antivirus.ps1?v=1.0.0"
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-Antivirus.ps1?v=1.1.0"
 $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 & ([ScriptBlock]::Create($script)) -Delete -Vendor Cylance -CylancePassword 'YOUR_PASSWORD' -Force
 ```
@@ -93,7 +133,7 @@ $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 #maxlength=200000
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repo = 'monobrau/windows-av-cleanup'
-$url = "https://raw.githubusercontent.com/$repo/main/Remove-Antivirus.ps1?v=1.0.0"
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-Antivirus.ps1?v=1.1.0"
 $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 & ([ScriptBlock]::Create($script)) -Delete -Vendor Webroot -Force
 ```
@@ -104,28 +144,53 @@ $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 #!cmd
 #timeout=300000
 #maxlength=200000
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $url = 'https://raw.githubusercontent.com/monobrau/windows-av-cleanup/main/Remove-Antivirus.ps1?v=1.0.0'; $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content; & ([ScriptBlock]::Create($script)) -Delete -Force }"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $url = 'https://raw.githubusercontent.com/monobrau/windows-av-cleanup/main/Remove-Antivirus.ps1?v=1.1.0'; $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content; & ([ScriptBlock]::Create($script)) -Delete -Force }"
 ```
 
-Output should begin with `=== Windows AV Cleanup v1.0.0 ===`.
+---
 
-## Local usage
+## 3) ScreenConnect Backstage (SYSTEM)
+
+Backstage PowerShell usually runs as **NT AUTHORITY\SYSTEM** (already elevated). There is no `#!ps`
+timeout header — paste the block below into the Backstage PowerShell terminal.
+
+Do **not** use `iex`/`Invoke-Expression` with trailing parameters; use `ScriptBlock` so `-Delete` binds.
+The script intentionally avoids `exit` so your Backstage shell stays open.
+
+### Dry-run (Backstage)
 
 ```powershell
-# Report only (both vendors)
-.\Remove-Antivirus.ps1
-
-# Remove both (elevated)
-.\Remove-Antivirus.ps1 -Delete -Force
-
-# One vendor
-.\Remove-Antivirus.ps1 -Delete -Vendor Cylance -CylancePassword 'password'
-.\Remove-Antivirus.ps1 -Delete -Vendor Webroot
-.\Remove-Antivirus.ps1 -Delete -Vendor Webroot -WebrootKeyCode 'AAAA-BBBB-CCCC-DDDD-EEEE'
-
-# Residual sweep only (skip vendor uninstaller)
-.\Remove-Antivirus.ps1 -Delete -SkipUninstaller -Force
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+$repo = 'monobrau/windows-av-cleanup'
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-Antivirus.ps1?v=1.1.0"
+$script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
+& ([ScriptBlock]::Create($script))
 ```
+
+### Remove both (Backstage SYSTEM)
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+$repo = 'monobrau/windows-av-cleanup'
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-Antivirus.ps1?v=1.1.0"
+$script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
+& ([ScriptBlock]::Create($script)) -Delete -Force
+```
+
+Confirm the banner shows:
+
+```text
+=== Windows AV Cleanup v1.1.0 ===
+...
+Account: NT AUTHORITY\SYSTEM
+SYSTEM context: True
+Elevated: True
+Invoke mode: ScriptBlock
+```
+
+---
 
 ## Parameters
 
@@ -139,6 +204,8 @@ Output should begin with `=== Windows AV Cleanup v1.0.0 ===`.
 | `-Force` | off | Continue residual cleanup after uninstaller failures |
 
 ## Exit codes
+
+Printed as `ExitCode: N` (the process itself is not terminated, so Backstage stays alive):
 
 | Code | Meaning |
 |------|---------|
@@ -154,12 +221,13 @@ Output should begin with `=== Windows AV Cleanup v1.0.0 ===`.
 
 ## Troubleshooting
 
-- **Command times out in SC:** Increase `#timeout=` (milliseconds). AV uninstalls can take several minutes.
-- **Actions report FAILED:** Confirm the session is elevated. ScreenConnect sessions running as the logged-in user are not elevated by default.
-- **Cylance still locked:** Re-run dry-run to confirm `SelfProtection` disable was applied, reboot, then `-Delete -Force` again. Supply `-CylancePassword` if the tenant uses uninstall passwords.
-- **Webroot captcha / UI:** Prefer keycode-based silent uninstall (`-WebrootKeyCode` or auto-discovery). If the agent still blocks, deactivate in the Webroot/OpenText console, force a poll, then re-run residual cleanup.
+- **Command times out in SC command console:** Increase `#timeout=` (milliseconds). AV uninstalls can take several minutes. Prefer Backstage for long removals.
+- **Actions report FAILED / not elevated:** Use an elevated session, or Backstage (SYSTEM). Interactive SC sessions as the logged-in user are often not elevated.
+- **Backstage shell closed unexpectedly:** Use the `ScriptBlock` runner above (this script does not call `exit`). Avoid wrapping with `powershell.exe -Command ...; exit`.
+- **Cylance still locked:** Reboot after self-protection disable, then `-Delete -Force` again. Supply `-CylancePassword` if the tenant uses uninstall passwords.
+- **Webroot captcha / UI:** Prefer keycode-based silent uninstall. If blocked, deactivate in the Webroot/OpenText console, force a poll, then re-run residual cleanup (`-SkipUninstaller -Delete -Force`).
 - **Services “marked for deletion”:** Reboot, then re-run to finish registry/file sweep.
-- **TLS errors:** The SC one-liner sets TLS 1.2 explicitly; ensure the endpoint can reach GitHub.
+- **TLS / download errors:** Ensure the endpoint can reach `raw.githubusercontent.com`; the runners set TLS 1.2 explicitly.
 
 ## Extending
 

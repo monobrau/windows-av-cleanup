@@ -42,10 +42,28 @@ param(
 
 Set-StrictMode -Off
 $ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+$ConfirmPreference = 'None'
+$WarningPreference = 'Continue'
 
-$ScriptVersion = '1.0.0'
+# Safe for ScreenConnect Backstage (SYSTEM), #!ps command console, and local shells:
+# never prompt, never pop UI, tolerate missing $IsWindows on Windows PowerShell 5.1.
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+}
+catch { }
 
-if ($env:OS -notlike '*Windows*' -and -not $IsWindows) {
+$ScriptVersion = '1.1.0'
+
+$isWindowsOs = $false
+if ($env:OS -like '*Windows*') {
+    $isWindowsOs = $true
+}
+elseif (Get-Variable -Name IsWindows -ErrorAction SilentlyContinue) {
+    $isWindowsOs = [bool]$IsWindows
+}
+
+if (-not $isWindowsOs) {
     Write-Output 'ERROR: This script supports Windows endpoints only.'
     return
 }
@@ -68,10 +86,26 @@ function Write-Result {
     Write-Output $line
 }
 
-function Test-IsAdministrator {
+function Get-RuntimeIdentity {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
-    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $sid = $identity.User.Value
+    $isSystem = ($sid -eq 'S-1-5-18') -or ($identity.Name -eq 'NT AUTHORITY\SYSTEM')
+    $isAdmin = $isSystem -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+    [pscustomobject]@{
+        Account     = $identity.Name
+        Sid         = $sid
+        IsSystem    = $isSystem
+        IsElevated  = $isAdmin
+        HostName    = $Host.Name
+        # ScriptBlock download (SC #!ps / Backstage paste) has no PSCommandPath
+        InvokeMode  = $(if ($PSCommandPath) { 'File' } else { 'ScriptBlock' })
+    }
+}
+
+function Test-IsAdministrator {
+    return [bool]((Get-RuntimeIdentity).IsElevated)
 }
 
 function New-ActionStats {
@@ -449,7 +483,22 @@ function Invoke-UninstallCommandLine {
         }
     }
 
-    $proc = Start-Process -FilePath $exe -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop
+    # Hidden + no new window: required for SC Backstage/SYSTEM and unattended #!ps runs
+    $startParams = @{
+        FilePath               = $exe
+        ArgumentList           = $arguments
+        Wait                   = $true
+        PassThru               = $true
+        WindowStyle            = 'Hidden'
+        ErrorAction            = 'Stop'
+    }
+
+    # -NoNewWindow can break msiexec in some hosts; only use for non-msi when possible
+    if ($exe -notmatch '(?i)msiexec(\.exe)?$') {
+        # Keep Hidden; avoid attaching to SC console stdin
+    }
+
+    $proc = Start-Process @startParams
     if ($null -ne $proc.ExitCode -and $proc.ExitCode -ne 0 -and $proc.ExitCode -ne 1605 -and $proc.ExitCode -ne 3010) {
         throw "Uninstaller exited with code $($proc.ExitCode)"
     }
@@ -487,13 +536,32 @@ function Get-DriverStoreFoldersByPattern {
 function Get-MatchingRunValues {
     param([string]$Pattern)
 
-    $roots = @(
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run',
-        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
-        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
-    )
+    $roots = New-Object System.Collections.Generic.List[string]
+    foreach ($root in @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
+            'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+        )) {
+        [void]$roots.Add($root)
+    }
 
-    foreach ($root in $roots) {
+    # Under ScreenConnect Backstage the process is often NT AUTHORITY\SYSTEM, so HKCU is
+    # SYSTEM's hive (useless for user Run keys). Scan loaded user hives under HKU instead.
+    try {
+        if (-not (Get-PSDrive -Name HKU -ErrorAction SilentlyContinue)) {
+            New-PSDrive -Name HKU -PSProvider Registry -Root HKEY_USERS -ErrorAction SilentlyContinue | Out-Null
+        }
+
+        Get-ChildItem -Path 'HKU:\' -ErrorAction SilentlyContinue |
+            Where-Object { $_.PSChildName -match '^S-1-5-21-\d+-\d+-\d+-\d+$' } |
+            ForEach-Object {
+                [void]$roots.Add(("HKU:\{0}\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -f $_.PSChildName))
+                [void]$roots.Add(("HKU:\{0}\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run" -f $_.PSChildName))
+            }
+    }
+    catch { }
+
+    foreach ($root in ($roots | Select-Object -Unique)) {
         if (-not (Test-Path -LiteralPath $root)) {
             continue
         }
@@ -1091,7 +1159,8 @@ function Invoke-WebrootCleanup {
 #region Main
 
 $stats = New-ActionStats
-$isAdmin = Test-IsAdministrator
+$runtime = Get-RuntimeIdentity
+$isAdmin = [bool]$runtime.IsElevated
 $vendors = switch ($Vendor) {
     'Cylance' { @('Cylance') }
     'Webroot' { @('Webroot') }
@@ -1101,12 +1170,16 @@ $vendors = switch ($Vendor) {
 Write-Output "=== Windows AV Cleanup v$ScriptVersion ==="
 Write-Output ("Mode: {0}" -f $(if ($Delete) { 'DELETE' } else { 'DRY-RUN' }))
 Write-Output ("Vendor(s): {0}" -f ($vendors -join ', '))
-Write-Output ("Running as Administrator: {0}" -f $isAdmin)
+Write-Output ("Account: {0}" -f $runtime.Account)
+Write-Output ("SYSTEM context: {0}" -f $runtime.IsSystem)
+Write-Output ("Elevated: {0}" -f $isAdmin)
+Write-Output ("Invoke mode: {0}" -f $runtime.InvokeMode)
 Write-Output ("SkipUninstaller: {0}" -f [bool]$SkipUninstaller)
 Write-Output ("Force: {0}" -f [bool]$Force)
 
 if ($Delete -and -not $isAdmin) {
-    Write-Output 'WARNING: Not elevated. Service/driver/file/registry removals are likely to FAIL. Re-run as Administrator.'
+    Write-Output 'WARNING: Not elevated. Service/driver/file/registry removals are likely to FAIL.'
+    Write-Output 'Re-run elevated (Administrator PowerShell, SC #!ps elevated session, or SC Backstage as SYSTEM).'
 }
 
 if ($vendors -contains 'Cylance') {
@@ -1147,11 +1220,15 @@ else {
     }
 }
 
+# Do NOT call exit — that closes ScreenConnect Backstage PowerShell and can tear down #!ps hosts.
+# Emit a parseable code for RMM; callers using powershell.exe -File still see process exit 0 unless they check this line.
 $failed = $stats.FailedUninstallers + $stats.FailedServices + $stats.FailedFolders + $stats.FailedFiles + $stats.FailedRegKeys
+$script:AvCleanupExitCode = 0
 if ($Delete -and $failed -gt 0) {
-    exit 2
+    $script:AvCleanupExitCode = 2
 }
 
-exit 0
+Write-Output ("ExitCode: {0}" -f $script:AvCleanupExitCode)
+return $script:AvCleanupExitCode
 
 #endregion Main
